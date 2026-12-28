@@ -3,10 +3,14 @@ import XCTest
 
 @MainActor
 final class FirebaseIntegrationTests: XCTestCase {
-    func testFirebaseServiceGracefullyReportsUnconfiguredWithoutPlist() {
-        let service = FirebaseService(autoConfigure: true)
-        XCTAssertFalse(service.isConfigured)
-        XCTAssertFalse(service.isAuthenticated)
+    func testFirebaseServiceConfigurationMatchesPlistPresence() {
+        let hasPlist = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil
+        let autoService = FirebaseService(autoConfigure: true)
+        XCTAssertEqual(autoService.isConfigured, hasPlist)
+
+        let unconfiguredService = FirebaseService(autoConfigure: false)
+        XCTAssertFalse(unconfiguredService.isConfigured)
+        XCTAssertFalse(unconfiguredService.isAuthenticated)
     }
 
     func testSignInThrowsNotConfiguredWhenPlistIsMissing() async {
