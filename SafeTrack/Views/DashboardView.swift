@@ -2,10 +2,13 @@ import SwiftUI
 
 struct DashboardView: View {
     @ObservedObject var viewModel: DashboardViewModel
+    @ObservedObject var firebaseService: FirebaseService
+    @ObservedObject var notificationService: NotificationService
     let onOpenSOS: () -> Void
     let onOpenMap: () -> Void
 
     @State private var showContacts = false
+    @State private var showAuthSheet = false
 
     var body: some View {
         NavigationStack {
@@ -16,6 +19,7 @@ struct DashboardView: View {
                     VStack(spacing: 18) {
                         statusHeaderCard
                         sosQuickActionCard
+                        cloudSharingCard
                         telemetryGrid
                         locationFreshnessCard
                         quickLinksSection
@@ -37,7 +41,10 @@ struct DashboardView: View {
                 }
             }
             .sheet(isPresented: $showContacts) {
-                ContactsView()
+                ContactsView(firebaseService: firebaseService)
+            }
+            .sheet(isPresented: $showAuthSheet) {
+                AuthView(firebaseService: firebaseService, notificationService: notificationService)
             }
         }
     }
@@ -129,6 +136,68 @@ struct DashboardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }
         .accessibilityLabel("Accéder à l'écran d'alerte SOS")
+    }
+
+    private var cloudSharingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !firebaseService.isConfigured {
+                HStack {
+                    Image(systemName: "icloud.slash")
+                        .foregroundStyle(SafeTrackTheme.warningAmber)
+                    Text("Backend Firebase non configuré sur ce build")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                Text("Ajoutez GoogleService-Info.plist au projet Xcode pour activer les comptes, les proches et les notifications push.")
+                    .font(.caption)
+                    .foregroundStyle(SafeTrackTheme.secondaryText)
+            } else if !firebaseService.isAuthenticated {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Compte SafeTrack requis pour le partage")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Connectez-vous pour autoriser vos proches.")
+                            .font(.caption)
+                            .foregroundStyle(SafeTrackTheme.secondaryText)
+                    }
+                    Spacer()
+                    Button("Connexion") {
+                        showAuthSheet = true
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(SafeTrackTheme.normalGreen)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            } else {
+                Toggle(isOn: Binding(
+                    get: { viewModel.isTrackingEnabled },
+                    set: { viewModel.toggleTrackingSharing($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Partager ma position avec mes proches")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text(viewModel.isTrackingEnabled
+                             ? "Actif — révocable à tout moment"
+                             : "Désactivé — vos proches ne voient pas votre position")
+                            .font(.caption)
+                            .foregroundStyle(SafeTrackTheme.secondaryText)
+                    }
+                }
+                .tint(SafeTrackTheme.normalGreen)
+            }
+        }
+        .padding()
+        .background(SafeTrackTheme.cardSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(SafeTrackTheme.subtleBorder, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private var telemetryGrid: some View {
@@ -256,7 +325,7 @@ struct DashboardView: View {
     private func statusColor(for state: SystemOperationalState) -> Color {
         switch state {
         case .activeSOS: return SafeTrackTheme.emergencyRed
-        case .localOnlyPhase1: return SafeTrackTheme.normalGreen
+        case .cloudProtected, .localOnlyPhase1: return SafeTrackTheme.normalGreen
         case .gpsUnavailable, .offline: return SafeTrackTheme.warningAmber
         }
     }

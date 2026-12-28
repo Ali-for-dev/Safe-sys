@@ -10,6 +10,19 @@ struct EmergencyContact: Identifiable, Codable, Equatable, Sendable {
     var addedAt: Date
 }
 
+/// Invitation en attente entre un utilisateur protégé et un proche.
+struct ContactInvite: Identifiable, Codable, Equatable, Sendable {
+    var id: String { inviteId }
+    let inviteId: String
+    let fromUserId: String
+    let fromDisplayName: String
+    let toUserId: String
+    let toDisplayName: String
+    let relationLabel: String
+    let status: String
+    let createdAt: Date?
+}
+
 /// Représente un utilisateur SafeTrack (aligné avec la collection Firestore `users`).
 struct User: Identifiable, Codable, Equatable, Sendable {
     var id: String { userId }
@@ -17,15 +30,39 @@ struct User: Identifiable, Codable, Equatable, Sendable {
     var displayName: String
     var email: String
     var emergencyContacts: [EmergencyContact]
+    var emergencyContactIds: [String]
+    var monitoredUserIds: [String]
     var trackingEnabled: Bool
     var createdAt: Date
 
+    init(
+        userId: String,
+        displayName: String,
+        email: String,
+        emergencyContacts: [EmergencyContact] = [],
+        emergencyContactIds: [String] = [],
+        monitoredUserIds: [String] = [],
+        trackingEnabled: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.userId = userId
+        self.displayName = displayName
+        self.email = email
+        self.emergencyContacts = emergencyContacts
+        self.emergencyContactIds = emergencyContactIds
+        self.monitoredUserIds = monitoredUserIds
+        self.trackingEnabled = trackingEnabled
+        self.createdAt = createdAt
+    }
+
     static func localPreview() -> User {
         User(
-            userId: "local-user-phase1",
+            userId: Constants.App.localUserId,
             displayName: "Utilisateur SafeTrack",
             email: "",
             emergencyContacts: [],
+            emergencyContactIds: [],
+            monitoredUserIds: [],
             trackingEnabled: false,
             createdAt: Date()
         )

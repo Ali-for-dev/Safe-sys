@@ -3,6 +3,7 @@ import Foundation
 
 enum SystemOperationalState {
     case activeSOS
+    case cloudProtected
     case localOnlyPhase1
     case gpsUnavailable
     case offline
@@ -10,7 +11,8 @@ enum SystemOperationalState {
     var title: String {
         switch self {
         case .activeSOS: return "Alerte SOS active"
-        case .localOnlyPhase1: return "Prototype local (Phase 1)"
+        case .cloudProtected: return "Protection connectée active"
+        case .localOnlyPhase1: return "Mode local uniquement"
         case .gpsUnavailable: return "Localisation indisponible"
         case .offline: return "Hors ligne — transmission impossible"
         }
@@ -20,12 +22,14 @@ enum SystemOperationalState {
         switch self {
         case .activeSOS:
             return "Un événement SOS est actuellement ouvert."
+        case .cloudProtected:
+            return "Compte connecté et GPS opérationnel. Les alertes peuvent être transmises à vos proches."
         case .localOnlyPhase1:
-            return "GPS local opérationnel. L'envoi aux proches sera activé en Phase 2 (Firebase)."
+            return "Connectez votre compte Firebase (avec GoogleService-Info.plist) pour notifier vos proches à distance."
         case .gpsUnavailable:
             return "Autorisez ou activez le GPS pour acquérir votre position."
         case .offline:
-            return "Aucune connexion réseau détectée ; les alertes restent en attente locale."
+            return "Aucune connexion réseau détectée ; les alertes restent enregistrées localement."
         }
     }
 }
@@ -41,11 +45,14 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var batteryLevel: Double = -1
     @Published private(set) var isLowPowerMode: Bool = false
     @Published private(set) var activeEmergency: Emergency?
+    @Published private(set) var isCloudReady: Bool = false
+    @Published private(set) var isTrackingEnabled: Bool = false
 
     let permissionManager: PermissionManager
     let locationService: LocationService
     let connectivityService: ConnectivityService
     let emergencyService: EmergencyService
+    let firebaseService: FirebaseService?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -53,12 +60,14 @@ final class DashboardViewModel: ObservableObject {
         permissionManager: PermissionManager,
         locationService: LocationService,
         connectivityService: ConnectivityService,
-        emergencyService: EmergencyService
+        emergencyService: EmergencyService,
+        firebaseService: FirebaseService? = nil
     ) {
         self.permissionManager = permissionManager
         self.locationService = locationService
         self.connectivityService = connectivityService
         self.emergencyService = emergencyService
+        self.firebaseService = firebaseService
 
         bindSources()
     }
@@ -72,6 +81,9 @@ final class DashboardViewModel: ObservableObject {
         }
         if connectivityStatus == .offline {
             return .offline
+        }
+        if isCloudReady {
+            return .cloudProtected
         }
         return .localOnlyPhase1
     }
@@ -99,6 +111,13 @@ final class DashboardViewModel: ObservableObject {
             locationService.startUpdating()
         } else {
             requestLocationAndStart()
+        }
+    }
+
+    func toggleTrackingSharing(_ enabled: Bool) {
+        guard let firebaseService else { return }
+        Task {
+            try? await firebaseService.setTrackingEnabled(enabled)
         }
     }
 
@@ -137,5 +156,16 @@ final class DashboardViewModel: ObservableObject {
                 }
             }
             .assign(to: &$activeEmergency)
+
+        if let firebaseService {
+            firebaseService.$configurationState
+                .combineLatest(firebaseService.$currentUserId)
+                .map { config, uid in config == .configured && uid != nil }
+                .assign(to: &$isCloudReady)
+
+            firebaseService.$currentUserProfile
+                .map { $0?.trackingEnabled ?? false }
+                .assign(to: &$isTrackingEnabled)
+        }
     }
 }

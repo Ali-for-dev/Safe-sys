@@ -1,13 +1,38 @@
 import SwiftUI
+import UIKit
+
+final class SafeTrackAppDelegate: NSObject, UIApplicationDelegate {
+    weak var notificationService: NotificationService?
+
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { @MainActor [weak self] in
+            self?.notificationService?.handleAPNsDeviceToken(deviceToken)
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        AppLogger.network.error("APNs non disponible : \(error.localizedDescription, privacy: .public)")
+    }
+}
 
 @main
 struct SafeTrackApp: App {
+    @UIApplicationDelegateAdaptor(SafeTrackAppDelegate.self) private var appDelegate
     @StateObject private var coordinator = AppCoordinator()
 
     var body: some Scene {
         WindowGroup {
             RootTabView(coordinator: coordinator)
                 .preferredColorScheme(.dark)
+                .onAppear {
+                    appDelegate.notificationService = coordinator.notificationService
+                }
         }
     }
 }
@@ -19,6 +44,8 @@ private struct RootTabView: View {
         TabView(selection: $coordinator.selectedTab) {
             DashboardView(
                 viewModel: coordinator.dashboardViewModel,
+                firebaseService: coordinator.firebaseService,
+                notificationService: coordinator.notificationService,
                 onOpenSOS: { coordinator.selectedTab = .sos },
                 onOpenMap: { coordinator.selectedTab = .map }
             )
@@ -39,6 +66,15 @@ private struct RootTabView: View {
                 }
                 .tag(AppTab.sos)
 
+            CaregiverView(
+                viewModel: coordinator.caregiverViewModel,
+                firebaseService: coordinator.firebaseService
+            )
+            .tabItem {
+                Label("Proche", systemImage: "heart.text.square.fill")
+            }
+            .tag(AppTab.caregiver)
+
             EmergencyHistoryView(emergencyService: coordinator.emergencyService)
                 .tabItem {
                     Label("Historique", systemImage: "clock.arrow.circlepath")
@@ -47,7 +83,9 @@ private struct RootTabView: View {
 
             SettingsView(
                 permissionManager: coordinator.permissionManager,
-                locationService: coordinator.locationService
+                locationService: coordinator.locationService,
+                firebaseService: coordinator.firebaseService,
+                notificationService: coordinator.notificationService
             )
             .tabItem {
                 Label("Réglages", systemImage: "gearshape.fill")

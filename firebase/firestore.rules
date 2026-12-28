@@ -1,0 +1,134 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAuthorizedContact(ownerUserId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(ownerUserId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(ownerUserId)).data.emergencyContactIds;
+    }
+
+    function isValidCoordinate(lat, lon) {
+      return lat is number && lon is number &&
+        lat >= -90 && lat <= 90 &&
+        lon >= -180 && lon <= 180;
+    }
+
+    // Profil utilisateur : lecture par le propriétaire ou ses proches autorisés.
+    // Aucune liste globale autorisée ; les recherches par email passent par Cloud Function.
+    match /users/{userId} {
+      allow get: if isOwner(userId) ||
+        (isSignedIn() && request.auth.uid in resource.data.emergencyContactIds);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.displayName is string
+        && request.resource.data.email is string
+        && request.resource.data.trackingEnabled is bool
+        && request.resource.data.emergencyContactIds is list;
+
+      // Le propriétaire modifie son profil ; la gestion des contacts passe par Cloud Functions.
+      allow update: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && request.resource.data.emergencyContactIds == resource.data.emergencyContactIds
+        && request.resource.data.monitoredUserIds == resource.data.monitoredUserIds;
+
+      allow delete: if isOwner(userId);
+
+      // Tokens FCM strictement privés au propriétaire.
+      match /private/{docId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Invitations de contacts gérées par Cloud Functions, lisibles uniquement par les deux parties.
+    match /contactInvites/{inviteId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.fromUserId == request.auth.uid ||
+        resource.data.toUserId == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    // Positions GPS : écriture par le propriétaire, lecture par le propriétaire ou proche autorisé (si trackingEnabled).
+    match /locations/{locationId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (
+          isAuthorizedContact(resource.data.userId) &&
+          get(/databases/$(database)/documents/users/$(resource.data.userId)).data.trackingEnabled == true
+        )
+      );
+
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && isValidCoordinate(request.resource.data.latitude, request.resource.data.longitude)
+        && request.resource.data.accuracy is number
+        && request.resource.data.accuracy >= 0;
+
+      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Événements d'urgence : création par le propriétaire, accusé de réception par proche autorisé.
+    match /emergencies/{eventId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAuthorizedContact(resource.data.userId)
+      );
+
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.acknowledged == false
+        && (
+          !(request.resource.data.latitude is number) ||
+          isValidCoordinate(request.resource.data.latitude, request.resource.data.longitude)
+        );
+
+      allow update: if isSignedIn() && (
+        (
+          resource.data.userId == request.auth.uid &&
+          request.resource.data.userId == resource.data.userId
+        ) ||
+        (
+          isAuthorizedContact(resource.data.userId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.eventType == resource.data.eventType &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.acknowledged == true &&
+          request.resource.data.acknowledgedBy == request.auth.uid &&
+          request.resource.data.status == 'acknowledged'
+        )
+      );
+
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Télémétrie batterie/connectivité de l'appareil.
+    match /devices/{deviceId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAuthorizedContact(resource.data.userId)
+      );
+
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
+
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Journaux de sécurité : écriture exclusive via Admin SDK (Cloud Functions).
+    match /securityLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

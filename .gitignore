@@ -19,6 +19,8 @@ firestore-debug.log
 GoogleService-Info.plist
 **/.env
 **/.env.local
+firebase/functions/node_modules/
+firebase/functions/dist/
 
 # Windows / Editors
 Thumbs.db

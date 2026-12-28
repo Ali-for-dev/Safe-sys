@@ -3,12 +3,43 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var permissionManager: PermissionManager
     @ObservedObject var locationService: LocationService
+    @ObservedObject var firebaseService: FirebaseService
+    @ObservedObject var notificationService: NotificationService
 
     @State private var experimentalFallDetectionEnabled = false
+    @State private var showAuthSheet = false
+    @State private var showContactsSheet = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Compte & Proches (Phase 2)") {
+                    if !firebaseService.isConfigured {
+                        Text("Firebase non configuré (GoogleService-Info.plist absent).")
+                            .font(.caption)
+                            .foregroundStyle(SafeTrackTheme.warningAmber)
+                    } else if let profile = firebaseService.currentUserProfile {
+                        LabeledContent("Nom", value: profile.displayName)
+                        LabeledContent("E-mail", value: profile.email)
+                        Button("Gérer mes contacts d'urgence") {
+                            showContactsSheet = true
+                        }
+                        Button("Se déconnecter", role: .destructive) {
+                            try? firebaseService.signOut()
+                        }
+                    } else {
+                        Button("Se connecter / Créer un compte") {
+                            showAuthSheet = true
+                        }
+                    }
+
+                    Button("Activer les notifications push") {
+                        Task {
+                            await notificationService.requestAuthorizationAndRegister()
+                        }
+                    }
+                }
+
                 Section("Localisation & Batterie") {
                     Picker("Niveau de précision GPS", selection: $locationService.precisionMode) {
                         ForEach(LocationPrecisionMode.allCases) { mode in
@@ -42,7 +73,7 @@ struct SettingsView: View {
                 }
 
                 Section("Limites et confidentialité (RGPD)") {
-                    Text("• Aucune position n'est transmise à un serveur en Phase 1.\n• Une position datant de plus de 5 minutes est explicitement signalée comme ancienne.\n• Les notifications push et alertes distantes ne garantissent jamais à 100 % la réception sans accusé de lecture.")
+                    Text("• Le partage de localisation est explicite et révocable à tout moment.\n• Une position datant de plus de 5 minutes est explicitement signalée comme ancienne.\n• Les notifications push ne garantissent jamais à 100 % la réception sans accusé explicite d'un proche.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -51,6 +82,12 @@ struct SettingsView: View {
             .background(SafeTrackTheme.midnightBlue)
             .navigationTitle("Réglages")
             .toolbarColorScheme(.dark, for: .navigationBar)
+            .sheet(isPresented: $showAuthSheet) {
+                AuthView(firebaseService: firebaseService, notificationService: notificationService)
+            }
+            .sheet(isPresented: $showContactsSheet) {
+                ContactsView(firebaseService: firebaseService)
+            }
         }
     }
 }
