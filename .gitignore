@@ -1,0 +1,25 @@
+# macOS / Xcode
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Firebase (secrets & local cache)
+.firebase/
+firebase-debug.log
+firestore-debug.log
+GoogleService-Info.plist
+**/.env
+**/.env.local
+
+# Windows / Editors
+Thumbs.db
+.vscode/

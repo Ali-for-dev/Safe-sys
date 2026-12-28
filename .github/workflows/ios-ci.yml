@@ -1,0 +1,71 @@
+name: SafeTrack iOS CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build & Unit Tests (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select available iPhone Simulator
+        id: sim
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data["devices"].items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in devices:
+                      if "iPhone" in d["name"] and d.get("isAvailable"):
+                          print(d["udid"])
+                          sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator UDID: $SIM_ID"
+
+      - name: Build and run Unit Tests
+        run: |
+          xcodebuild test \
+            -project SafeTrack.xcodeproj \
+            -scheme SafeTrack \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release archive (for distribution/sideload)
+        run: |
+          mkdir -p build/Payload
+          xcodebuild build \
+            -project SafeTrack.xcodeproj \
+            -scheme SafeTrack \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -name "SafeTrack.app" -maxdepth 2 | head -n 1)
+          cp -R "$APP_PATH" build/Payload/
+          cd build && zip -r SafeTrack-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SafeTrack-unsigned-ipa
+          path: build/SafeTrack-unsigned.ipa
+          retention-days: 14
