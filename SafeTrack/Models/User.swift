@@ -10,16 +10,16 @@ struct EmergencyContact: Identifiable, Codable, Equatable, Sendable {
     var addedAt: Date
 }
 
-/// Invitation en attente entre un utilisateur protégé et un proche.
+/// Code d'invitation sécurisé pour associer un proche sur le plan Firebase Spark gratuit.
 struct ContactInvite: Identifiable, Codable, Equatable, Sendable {
     var id: String { inviteId }
     let inviteId: String
     let fromUserId: String
     let fromDisplayName: String
-    let toUserId: String
-    let toDisplayName: String
+    var toUserId: String?
+    var toDisplayName: String?
     let relationLabel: String
-    let status: String
+    var status: String
     let createdAt: Date?
 }
 

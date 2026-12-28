@@ -10,7 +10,7 @@ enum AppTab: Hashable {
     case settings
 }
 
-/// Coordonne la navigation et l'injection des services partagés (architecture MVVM).
+/// Coordonne la navigation, l'injection des services et la résilience réseau/arrière-plan.
 @MainActor
 final class AppCoordinator: ObservableObject {
     @Published var selectedTab: AppTab = .dashboard
@@ -20,7 +20,9 @@ final class AppCoordinator: ObservableObject {
     let connectivityService: ConnectivityService
     let firebaseService: FirebaseService
     let notificationService: NotificationService
+    let offlineQueue: OfflineSyncQueue
     let emergencyService: EmergencyService
+    let backgroundLocationManager: BackgroundLocationManager
 
     let dashboardViewModel: DashboardViewModel
     let mapViewModel: MapViewModel
@@ -36,21 +38,36 @@ final class AppCoordinator: ObservableObject {
         let connectivityService = ConnectivityService()
         let firebaseService = FirebaseService()
         let notificationService = NotificationService(firebaseService: firebaseService)
-        let emergencyService = EmergencyService(firebaseService: firebaseService)
+        let offlineQueue = OfflineSyncQueue()
+        let emergencyService = EmergencyService(
+            firebaseService: firebaseService,
+            offlineQueue: offlineQueue
+        )
+        let backgroundLocationManager = BackgroundLocationManager(
+            permissionManager: permissionManager,
+            locationService: locationService,
+            connectivityService: connectivityService,
+            emergencyService: emergencyService,
+            firebaseService: firebaseService
+        )
 
         self.permissionManager = permissionManager
         self.locationService = locationService
         self.connectivityService = connectivityService
         self.firebaseService = firebaseService
         self.notificationService = notificationService
+        self.offlineQueue = offlineQueue
         self.emergencyService = emergencyService
+        self.backgroundLocationManager = backgroundLocationManager
 
         self.dashboardViewModel = DashboardViewModel(
             permissionManager: permissionManager,
             locationService: locationService,
             connectivityService: connectivityService,
             emergencyService: emergencyService,
-            firebaseService: firebaseService
+            firebaseService: firebaseService,
+            backgroundLocationManager: backgroundLocationManager,
+            offlineQueue: offlineQueue
         )
         self.mapViewModel = MapViewModel(
             locationService: locationService,
@@ -66,11 +83,41 @@ final class AppCoordinator: ObservableObject {
         bindCloudSync()
     }
 
+    func flushPendingQueue() {
+        guard firebaseService.isConfigured,
+              firebaseService.isAuthenticated,
+              connectivityService.connectivityStatus != .offline else {
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.offlineQueue.flush(using: self.firebaseService) { [weak self] synced in
+                self?.emergencyService.markEmergencySynced(synced)
+            }
+        }
+    }
+
     private func bindCloudSync() {
         locationService.$currentLocation
             .compactMap { $0 }
             .sink { [weak self] location in
-                self?.syncLocationIfAuthorized(location)
+                self?.syncOrQueueLocation(location)
+            }
+            .store(in: &cancellables)
+
+        connectivityService.$connectivityStatus
+            .removeDuplicates()
+            .sink { [weak self] status in
+                if status != .offline {
+                    self?.flushPendingQueue()
+                }
+            }
+            .store(in: &cancellables)
+
+        firebaseService.$currentUserId
+            .compactMap { $0 }
+            .sink { [weak self] _ in
+                self?.flushPendingQueue()
             }
             .store(in: &cancellables)
 
@@ -82,24 +129,35 @@ final class AppCoordinator: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func syncLocationIfAuthorized(_ location: Location) {
-        guard firebaseService.isConfigured,
-              firebaseService.isAuthenticated,
-              firebaseService.currentUserProfile?.trackingEnabled == true else {
-            return
-        }
+    private func syncOrQueueLocation(_ location: Location) {
+        let hasActiveSOS = emergencyService.activeEmergency != nil
+        let isSharingEnabled = firebaseService.currentUserProfile?.trackingEnabled == true
+        guard hasActiveSOS || isSharingEnabled else { return }
+
         if let last = lastUploadedLocationTimestamp,
            location.timestamp.timeIntervalSince(last) < 10 {
             return
         }
         lastUploadedLocationTimestamp = location.timestamp
 
+        guard firebaseService.isConfigured,
+              firebaseService.isAuthenticated,
+              connectivityService.connectivityStatus != .offline else {
+            offlineQueue.enqueueLocation(location)
+            return
+        }
+
         let deviceSnapshot = connectivityService.snapshotDevice(
             userId: firebaseService.currentUserId ?? Constants.App.localUserId
         )
-        Task {
-            try? await firebaseService.uploadLocation(location)
-            try? await firebaseService.uploadDeviceStatus(deviceSnapshot)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.firebaseService.uploadLocation(location)
+                try? await self.firebaseService.uploadDeviceStatus(deviceSnapshot)
+            } catch {
+                self.offlineQueue.enqueueLocation(location)
+            }
         }
     }
 }

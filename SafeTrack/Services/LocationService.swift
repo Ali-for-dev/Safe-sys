@@ -45,11 +45,13 @@ protocol LocationProviding: AnyObject {
     func requestSingleUpdate()
 }
 
-/// Service d'acquisition GPS basé sur Core Location.
+/// Service d'acquisition GPS basé sur Core Location (premier plan et arrière-plan autorisé).
 @MainActor
 final class LocationService: NSObject, ObservableObject, LocationProviding {
     @Published private(set) var currentLocation: Location?
     @Published private(set) var isUpdating: Bool = false
+    @Published private(set) var isBackgroundUpdatesActive: Bool = false
+    @Published private(set) var isSignificantChangeMonitoringActive: Bool = false
     @Published private(set) var lastErrorMessage: String?
     @Published var precisionMode: LocationPrecisionMode {
         didSet {
@@ -72,6 +74,7 @@ final class LocationService: NSObject, ObservableObject, LocationProviding {
         }
         super.init()
         self.locationManager.delegate = self
+        self.locationManager.activityType = .fitness
         applyPrecisionConfiguration()
     }
 
@@ -92,6 +95,7 @@ final class LocationService: NSObject, ObservableObject, LocationProviding {
     func stopUpdating() {
         locationManager.stopUpdatingLocation()
         isUpdating = false
+        setBackgroundUpdatesEnabled(false)
         AppLogger.location.info("Suivi GPS arrêté")
     }
 
@@ -103,6 +107,32 @@ final class LocationService: NSObject, ObservableObject, LocationProviding {
         }
         lastErrorMessage = nil
         locationManager.requestLocation()
+    }
+
+    /// Active ou désactive officiellement les mises à jour GPS en arrière-plan (nécessite UIBackgroundModes=location).
+    func setBackgroundUpdatesEnabled(_ enabled: Bool) {
+        let status = locationManager.authorizationStatus
+        let canRunBackground = enabled && (status == .authorizedAlways || status == .authorizedWhenInUse)
+
+        locationManager.allowsBackgroundLocationUpdates = canRunBackground
+        locationManager.showsBackgroundLocationIndicator = canRunBackground
+        locationManager.pausesLocationUpdatesAutomatically = !canRunBackground
+        isBackgroundUpdatesActive = canRunBackground
+    }
+
+    func setSignificantChangeMonitoringEnabled(_ enabled: Bool) {
+        guard CLLocationManager.significantLocationChangeMonitoringAvailable() else {
+            isSignificantChangeMonitoringActive = false
+            return
+        }
+        let status = locationManager.authorizationStatus
+        if enabled && status == .authorizedAlways {
+            locationManager.startMonitoringSignificantLocationChanges()
+            isSignificantChangeMonitoringActive = true
+        } else {
+            locationManager.stopMonitoringSignificantLocationChanges()
+            isSignificantChangeMonitoringActive = false
+        }
     }
 
     private func applyPrecisionConfiguration() {
@@ -151,6 +181,7 @@ extension LocationService: CLLocationManagerDelegate {
             guard let self else { return }
             if status == .denied || status == .restricted {
                 self.stopUpdating()
+                self.setSignificantChangeMonitoringEnabled(false)
                 self.lastErrorMessage = "Accès à la localisation refusé ou restreint."
             }
         }

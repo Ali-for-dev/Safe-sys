@@ -1,11 +1,13 @@
 import SwiftUI
+import UIKit
 
 struct ContactsView: View {
     @ObservedObject var firebaseService: FirebaseService
     @Environment(\.dismiss) private var dismiss
 
-    @State private var inviteEmail = ""
     @State private var relationLabel = "Proche"
+    @State private var generatedCode: String?
+    @State private var codeToRedeem = ""
     @State private var isSubmitting = false
     @State private var feedbackMessage: String?
 
@@ -23,18 +25,18 @@ struct ContactsView: View {
                         .listRowBackground(SafeTrackTheme.cardSurface)
                     } else if !firebaseService.isAuthenticated {
                         Section {
-                            Text("Connectez-vous depuis l'écran d'accueil ou les Réglages pour ajouter des proches autorisés.")
+                            Text("Connectez-vous depuis l'écran d'accueil ou les Réglages pour associer un proche.")
                                 .foregroundStyle(SafeTrackTheme.secondaryText)
                         }
                         .listRowBackground(SafeTrackTheme.cardSurface)
                     } else {
-                        inviteSection
-                        incomingInvitesSection
+                        createInviteCodeSection
+                        redeemInviteCodeSection
                         authorizedContactsSection
                     }
 
                     Section("Canal Discord (Phase finale)") {
-                        Text("La notification vers un salon Discord sera configurée ultérieurement via Cloud Functions sécurisées, sans exposer le webhook dans l'app.")
+                        Text("La notification vers un salon Discord sera configurée en phase finale via un relais serveur sécurisé, sans jamais stocker le webhook dans l'application.")
                             .font(.caption)
                             .foregroundStyle(SafeTrackTheme.secondaryText)
                     }
@@ -52,24 +54,65 @@ struct ContactsView: View {
         }
     }
 
-    private var inviteSection: some View {
-        Section("Inviter un proche autorisé") {
-            TextField("E-mail du compte SafeTrack", text: $inviteEmail)
-                .keyboardType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+    private var createInviteCodeSection: some View {
+        Section("Autoriser un proche (Code d'invitation)") {
             TextField("Lien (ex. Mère, Ami, Conjoint)", text: $relationLabel)
 
             Button {
-                sendInvite()
+                generateCode()
             } label: {
                 if isSubmitting {
                     ProgressView()
                 } else {
-                    Label("Envoyer l'invitation", systemImage: "paperplane.fill")
+                    Label("Générer un code à partager", systemImage: "qrcode")
                 }
             }
-            .disabled(isSubmitting || inviteEmail.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabled(isSubmitting)
+
+            if let generatedCode {
+                HStack {
+                    Text(generatedCode)
+                        .font(.system(.title3, design: .monospaced).bold())
+                        .foregroundStyle(SafeTrackTheme.normalGreen)
+                    Spacer()
+                    Button("Copier") {
+                        UIPasteboard.general.string = generatedCode
+                        feedbackMessage = "Code copié dans le presse-papiers."
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            let pendingCodes = firebaseService.outgoingInvites.filter { $0.status == "pending" }
+            if !pendingCodes.isEmpty {
+                ForEach(pendingCodes) { invite in
+                    HStack {
+                        Text(invite.inviteId)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Text("\(invite.relationLabel) • En attente")
+                            .font(.caption)
+                            .foregroundStyle(SafeTrackTheme.secondaryText)
+                    }
+                }
+            }
+        }
+        .listRowBackground(SafeTrackTheme.cardSurface)
+    }
+
+    private var redeemInviteCodeSection: some View {
+        Section("Rejoindre comme proche aidant") {
+            TextField("Code reçu (ex. ST-AB12CD)", text: $codeToRedeem)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+
+            Button {
+                redeemCode()
+            } label: {
+                Label("Valider le code", systemImage: "checkmark.circle.fill")
+            }
+            .disabled(isSubmitting || codeToRedeem.trimmingCharacters(in: .whitespaces).isEmpty)
 
             if let feedbackMessage {
                 Text(feedbackMessage)
@@ -78,35 +121,6 @@ struct ContactsView: View {
             }
         }
         .listRowBackground(SafeTrackTheme.cardSurface)
-    }
-
-    @ViewBuilder
-    private var incomingInvitesSection: some View {
-        if !firebaseService.pendingIncomingInvites.isEmpty {
-            Section("Invitations reçues") {
-                ForEach(firebaseService.pendingIncomingInvites) { invite in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(invite.fromDisplayName) vous invite comme « \(invite.relationLabel) »")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        HStack {
-                            Button("Accepter") {
-                                respond(inviteId: invite.inviteId, accept: true)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(SafeTrackTheme.normalGreen)
-
-                            Button("Refuser", role: .destructive) {
-                                respond(inviteId: invite.inviteId, accept: false)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-            .listRowBackground(SafeTrackTheme.cardSurface)
-        }
     }
 
     private var authorizedContactsSection: some View {
@@ -138,17 +152,14 @@ struct ContactsView: View {
         .listRowBackground(SafeTrackTheme.cardSurface)
     }
 
-    private func sendInvite() {
+    private func generateCode() {
         isSubmitting = true
         feedbackMessage = nil
         Task {
             do {
-                try await firebaseService.inviteEmergencyContact(
-                    email: inviteEmail,
-                    relationLabel: relationLabel
-                )
-                inviteEmail = ""
-                feedbackMessage = "Invitation envoyée. Le proche doit l'accepter dans son application."
+                let code = try await firebaseService.createInviteCode(relationLabel: relationLabel)
+                generatedCode = code
+                feedbackMessage = "Partagez le code \(code) à votre proche."
             } catch {
                 feedbackMessage = error.localizedDescription
             }
@@ -156,9 +167,18 @@ struct ContactsView: View {
         }
     }
 
-    private func respond(inviteId: String, accept: Bool) {
+    private func redeemCode() {
+        isSubmitting = true
+        feedbackMessage = nil
         Task {
-            try? await firebaseService.respondToInvite(inviteId: inviteId, accept: accept)
+            do {
+                try await firebaseService.redeemInviteCode(codeToRedeem)
+                codeToRedeem = ""
+                feedbackMessage = "Code validé ! Dès que votre proche ouvre son app, sa fiche apparaîtra dans Vue Proche."
+            } catch {
+                feedbackMessage = error.localizedDescription
+            }
+            isSubmitting = false
         }
     }
 

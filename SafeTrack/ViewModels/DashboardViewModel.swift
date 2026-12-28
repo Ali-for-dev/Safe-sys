@@ -14,7 +14,7 @@ enum SystemOperationalState {
         case .cloudProtected: return "Protection connectée active"
         case .localOnlyPhase1: return "Mode local uniquement"
         case .gpsUnavailable: return "Localisation indisponible"
-        case .offline: return "Hors ligne — transmission impossible"
+        case .offline: return "Hors ligne — file locale active"
         }
     }
 
@@ -25,11 +25,11 @@ enum SystemOperationalState {
         case .cloudProtected:
             return "Compte connecté et GPS opérationnel. Les alertes peuvent être transmises à vos proches."
         case .localOnlyPhase1:
-            return "Connectez votre compte Firebase (avec GoogleService-Info.plist) pour notifier vos proches à distance."
+            return "Connectez votre compte Firebase pour partager votre position et vos alertes."
         case .gpsUnavailable:
             return "Autorisez ou activez le GPS pour acquérir votre position."
         case .offline:
-            return "Aucune connexion réseau détectée ; les alertes restent enregistrées localement."
+            return "Aucune connexion réseau : les positions et alertes sont mises en file d'attente locale et seront synchronisées dès le retour du réseau."
         }
     }
 }
@@ -47,12 +47,16 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var activeEmergency: Emergency?
     @Published private(set) var isCloudReady: Bool = false
     @Published private(set) var isTrackingEnabled: Bool = false
+    @Published private(set) var backgroundState: BackgroundProtectionState = .inactive
+    @Published private(set) var pendingSyncCount: Int = 0
 
     let permissionManager: PermissionManager
     let locationService: LocationService
     let connectivityService: ConnectivityService
     let emergencyService: EmergencyService
     let firebaseService: FirebaseService?
+    let backgroundLocationManager: BackgroundLocationManager?
+    let offlineQueue: OfflineSyncQueue?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -61,13 +65,17 @@ final class DashboardViewModel: ObservableObject {
         locationService: LocationService,
         connectivityService: ConnectivityService,
         emergencyService: EmergencyService,
-        firebaseService: FirebaseService? = nil
+        firebaseService: FirebaseService? = nil,
+        backgroundLocationManager: BackgroundLocationManager? = nil,
+        offlineQueue: OfflineSyncQueue? = nil
     ) {
         self.permissionManager = permissionManager
         self.locationService = locationService
         self.connectivityService = connectivityService
         self.emergencyService = emergencyService
         self.firebaseService = firebaseService
+        self.backgroundLocationManager = backgroundLocationManager
+        self.offlineQueue = offlineQueue
 
         bindSources()
     }
@@ -166,6 +174,18 @@ final class DashboardViewModel: ObservableObject {
             firebaseService.$currentUserProfile
                 .map { $0?.trackingEnabled ?? false }
                 .assign(to: &$isTrackingEnabled)
+        }
+
+        if let backgroundLocationManager {
+            backgroundLocationManager.$backgroundState
+                .assign(to: &$backgroundState)
+        }
+
+        if let offlineQueue {
+            offlineQueue.$pendingLocationsCount
+                .combineLatest(offlineQueue.$pendingEmergenciesCount)
+                .map { $0 + $1 }
+                .assign(to: &$pendingSyncCount)
         }
     }
 }

@@ -93,6 +93,31 @@ struct DashboardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
+            if viewModel.locationPermission == .authorizedWhenInUse && viewModel.isTrackingEnabled {
+                Button {
+                    viewModel.permissionManager.requestAlwaysLocation()
+                } label: {
+                    Label("Activer le suivi « Toujours » (arrière-plan)", systemImage: "location.circle")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(SafeTrackTheme.warningAmber.opacity(0.85))
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            HStack {
+                Text(viewModel.backgroundState.label)
+                    .font(.caption2)
+                    .foregroundStyle(SafeTrackTheme.secondaryText)
+                Spacer()
+                if viewModel.pendingSyncCount > 0 {
+                    Text("\(viewModel.pendingSyncCount) en file locale")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(SafeTrackTheme.warningAmber)
+                }
+            }
         }
         .padding()
         .background(SafeTrackTheme.cardSurface)

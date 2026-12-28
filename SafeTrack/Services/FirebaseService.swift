@@ -1,7 +1,6 @@
 import FirebaseAuth
 import FirebaseCore
 import FirebaseFirestore
-import FirebaseFunctions
 import Foundation
 
 enum FirebaseConfigurationState: Equatable {
@@ -13,6 +12,8 @@ enum FirebaseServiceError: LocalizedError {
     case notConfigured
     case notAuthenticated
     case invalidInput(String)
+    case inviteNotFound
+    case inviteUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +23,10 @@ enum FirebaseServiceError: LocalizedError {
             return "Vous devez être connecté pour effectuer cette action."
         case .invalidInput(let message):
             return message
+        case .inviteNotFound:
+            return "Code d'invitation introuvable."
+        case .inviteUnavailable:
+            return "Ce code d'invitation n'est plus valide ou vous appartient déjà."
         }
     }
 }
@@ -45,13 +50,13 @@ private final class ListenerBag: @unchecked Sendable {
     }
 }
 
-/// Service central d'authentification, synchronisation Firestore et appels sécurisés Cloud Functions.
+/// Service central d'authentification et de synchronisation Firestore (compatible plan Firebase Spark gratuit).
 @MainActor
 final class FirebaseService: ObservableObject {
     @Published private(set) var configurationState: FirebaseConfigurationState = .unconfigured
     @Published private(set) var currentUserId: String?
     @Published private(set) var currentUserProfile: User?
-    @Published private(set) var pendingIncomingInvites: [ContactInvite] = []
+    @Published private(set) var outgoingInvites: [ContactInvite] = []
     @Published private(set) var monitoredProfiles: [User] = []
     @Published private(set) var lastErrorMessage: String?
 
@@ -138,7 +143,7 @@ final class FirebaseService: ObservableObject {
         monitoredListenerBag.removeAll()
         currentUserId = nil
         currentUserProfile = nil
-        pendingIncomingInvites = []
+        outgoingInvites = []
         monitoredProfiles = []
     }
 
@@ -220,7 +225,7 @@ final class FirebaseService: ObservableObject {
         guard isConfigured else { throw FirebaseServiceError.notConfigured }
         guard let uid = currentUserId else { throw FirebaseServiceError.notAuthenticated }
 
-        var synced = Emergency(
+        let synced = Emergency(
             eventId: emergency.eventId,
             userId: uid,
             eventType: emergency.eventType,
@@ -242,7 +247,6 @@ final class FirebaseService: ObservableObject {
             .document(synced.eventId)
             .setData(from: synced)
 
-        synced.status = .dispatchedPendingAck
         return synced
     }
 
@@ -269,39 +273,83 @@ final class FirebaseService: ObservableObject {
             ])
     }
 
-    // MARK: - Contacts d'urgence (via Cloud Functions)
+    // MARK: - Contacts d'urgence par code (100 % compatible plan Spark gratuit)
 
-    func inviteEmergencyContact(email: String, relationLabel: String) async throws {
+    func createInviteCode(relationLabel: String) async throws -> String {
         guard isConfigured else { throw FirebaseServiceError.notConfigured }
-        guard currentUserId != nil else { throw FirebaseServiceError.notAuthenticated }
-        guard Validators.isValidEmail(email) else {
-            throw FirebaseServiceError.invalidInput("Adresse e-mail du proche invalide.")
-        }
+        guard let uid = currentUserId else { throw FirebaseServiceError.notAuthenticated }
 
-        let payload: [String: String] = [
-            "targetEmail": email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            "relationLabel": relationLabel.trimmingCharacters(in: .whitespacesAndNewlines),
-        ]
-        _ = try await Functions.functions().httpsCallable("inviteEmergencyContact").call(payload)
+        let code = Self.generateInviteCode()
+        let displayName = currentUserProfile?.displayName ?? Auth.auth().currentUser?.displayName ?? "Utilisateur SafeTrack"
+        let cleanLabel = relationLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let invite = ContactInvite(
+            inviteId: code,
+            fromUserId: uid,
+            fromDisplayName: displayName,
+            toUserId: nil,
+            toDisplayName: nil,
+            relationLabel: cleanLabel.isEmpty ? "Proche" : cleanLabel,
+            status: "pending",
+            createdAt: Date()
+        )
+
+        try Firestore.firestore()
+            .collection("contactInvites")
+            .document(code)
+            .setData(from: invite)
+
+        return code
     }
 
-    func respondToInvite(inviteId: String, accept: Bool) async throws {
+    func redeemInviteCode(_ rawCode: String) async throws {
         guard isConfigured else { throw FirebaseServiceError.notConfigured }
-        guard currentUserId != nil else { throw FirebaseServiceError.notAuthenticated }
+        guard let uid = currentUserId else { throw FirebaseServiceError.notAuthenticated }
 
-        let payload: [String: Any] = [
-            "inviteId": inviteId,
-            "accept": accept,
-        ]
-        _ = try await Functions.functions().httpsCallable("respondToContactInvite").call(payload)
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count >= 6 else {
+            throw FirebaseServiceError.invalidInput("Code d'invitation invalide.")
+        }
+
+        let db = Firestore.firestore()
+        let inviteRef = db.collection("contactInvites").document(code)
+        let snapshot = try await inviteRef.getDocument()
+        guard snapshot.exists, let invite = try? snapshot.data(as: ContactInvite.self) else {
+            throw FirebaseServiceError.inviteNotFound
+        }
+        guard invite.status == "pending", invite.fromUserId != uid else {
+            throw FirebaseServiceError.inviteUnavailable
+        }
+
+        let myName = currentUserProfile?.displayName ?? Auth.auth().currentUser?.displayName ?? "Proche"
+
+        try await inviteRef.updateData([
+            "status": "accepted",
+            "toUserId": uid,
+            "toDisplayName": myName,
+        ])
+
+        try await db.collection("users").document(uid).updateData([
+            "monitoredUserIds": FieldValue.arrayUnion([invite.fromUserId]),
+        ])
     }
 
     func revokeEmergencyContact(contactUserId: String) async throws {
         guard isConfigured else { throw FirebaseServiceError.notConfigured }
-        guard currentUserId != nil else { throw FirebaseServiceError.notAuthenticated }
-        _ = try await Functions.functions()
-            .httpsCallable("revokeEmergencyContact")
-            .call(["contactUserId": contactUserId])
+        guard let uid = currentUserId else { throw FirebaseServiceError.notAuthenticated }
+
+        let existing = currentUserProfile?.emergencyContacts ?? []
+        let updatedContacts = existing.filter { $0.contactId != contactUserId }
+        let updatedIds = updatedContacts.map { $0.contactId }
+        let encodedContacts = try updatedContacts.map { try Firestore.Encoder().encode($0) }
+
+        try await Firestore.firestore()
+            .collection("users")
+            .document(uid)
+            .updateData([
+                "emergencyContacts": encodedContacts,
+                "emergencyContactIds": updatedIds,
+            ])
     }
 
     // MARK: - Écoute temps réel côté Proche
@@ -366,7 +414,7 @@ final class FirebaseService: ObservableObject {
         monitoredListenerBag.add(deviceListener)
     }
 
-    // MARK: - Listeners internes
+    // MARK: - Listeners internes & Finalisation des invitations
 
     private func observeAuthChanges() {
         _ = Auth.auth().addStateDidChangeListener { [weak self] _, user in
@@ -380,7 +428,7 @@ final class FirebaseService: ObservableObject {
                     self.listenerBag.removeAll()
                     self.monitoredListenerBag.removeAll()
                     self.currentUserProfile = nil
-                    self.pendingIncomingInvites = []
+                    self.outgoingInvites = []
                     self.monitoredProfiles = []
                 }
             }
@@ -410,17 +458,56 @@ final class FirebaseService: ObservableObject {
             }
 
         let inviteReg = db.collection("contactInvites")
-            .whereField("toUserId", isEqualTo: uid)
-            .whereField("status", isEqualTo: "pending")
+            .whereField("fromUserId", isEqualTo: uid)
             .addSnapshotListener { [weak self] snapshot, _ in
                 let invites = snapshot?.documents.compactMap { try? $0.data(as: ContactInvite.self) } ?? []
                 Task { @MainActor [weak self] in
-                    self?.pendingIncomingInvites = invites
+                    guard let self else { return }
+                    self.outgoingInvites = invites
+                    await self.finalizeAcceptedInvites(invites, ownerUid: uid)
                 }
             }
 
         listenerBag.add(userReg)
         listenerBag.add(inviteReg)
+    }
+
+    private func finalizeAcceptedInvites(_ invites: [ContactInvite], ownerUid: String) async {
+        let accepted = invites.filter { $0.status == "accepted" && $0.toUserId != nil }
+        guard !accepted.isEmpty else { return }
+
+        let db = Firestore.firestore()
+        var currentContacts = currentUserProfile?.emergencyContacts ?? []
+        var changed = false
+
+        for invite in accepted {
+            guard let contactUid = invite.toUserId else { continue }
+            if !currentContacts.contains(where: { $0.contactId == contactUid }) {
+                currentContacts.append(
+                    EmergencyContact(
+                        contactId: contactUid,
+                        displayName: invite.toDisplayName ?? "Proche",
+                        relationLabel: invite.relationLabel,
+                        isAccepted: true,
+                        addedAt: Date()
+                    )
+                )
+                changed = true
+            }
+            try? await db.collection("contactInvites").document(invite.inviteId).updateData([
+                "status": "linked",
+            ])
+        }
+
+        if changed {
+            let ids = currentContacts.map { $0.contactId }
+            if let encoded = try? currentContacts.map({ try Firestore.Encoder().encode($0) }) {
+                try? await db.collection("users").document(ownerUid).updateData([
+                    "emergencyContacts": encoded,
+                    "emergencyContactIds": ids,
+                ])
+            }
+        }
     }
 
     private func refreshMonitoredProfiles(ids: [String]) async {
@@ -438,5 +525,21 @@ final class FirebaseService: ObservableObject {
             }
         }
         monitoredProfiles = profiles
+    }
+
+    private static func generateInviteCode() -> String {
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        let suffix = String((0..<6).compactMap { _ in alphabet.randomElement() })
+        return "ST-\(suffix)"
+    }
+}
+
+extension FirebaseService: CloudSyncTransport {
+    func sendLocation(_ location: Location) async throws {
+        try await uploadLocation(location)
+    }
+
+    func sendEmergency(_ emergency: Emergency) async throws -> Emergency {
+        try await createEmergency(emergency)
     }
 }

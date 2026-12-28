@@ -26,7 +26,7 @@ struct UserDefaultsEmergencyStore: EmergencyPersisting {
     }
 }
 
-/// Gère la création, l'annulation, l'historique local et la synchronisation Firebase des alertes SOS.
+/// Gère la création, l'annulation, l'historique local et la synchronisation résiliente des alertes SOS.
 @MainActor
 final class EmergencyService: ObservableObject {
     @Published private(set) var emergencies: [Emergency] = []
@@ -35,6 +35,7 @@ final class EmergencyService: ObservableObject {
     private let store: EmergencyPersisting
     private let fallbackUserId: String
     private weak var firebaseService: FirebaseService?
+    private weak var offlineQueue: OfflineSyncQueue?
 
     var activeEmergency: Emergency? {
         emergencies.first {
@@ -48,17 +49,20 @@ final class EmergencyService: ObservableObject {
     init(
         userId: String = Constants.App.localUserId,
         store: EmergencyPersisting? = nil,
-        firebaseService: FirebaseService? = nil
+        firebaseService: FirebaseService? = nil,
+        offlineQueue: OfflineSyncQueue? = nil
     ) {
         self.fallbackUserId = userId
         let resolvedStore = store ?? UserDefaultsEmergencyStore()
         self.store = resolvedStore
         self.firebaseService = firebaseService
+        self.offlineQueue = offlineQueue
         self.emergencies = resolvedStore.loadHistory().sorted { $0.createdAt > $1.createdAt }
     }
 
-    func attach(firebaseService: FirebaseService) {
+    func attach(firebaseService: FirebaseService, offlineQueue: OfflineSyncQueue? = nil) {
         self.firebaseService = firebaseService
+        self.offlineQueue = offlineQueue
     }
 
     @discardableResult
@@ -94,9 +98,18 @@ final class EmergencyService: ObservableObject {
             Task { [weak self] in
                 await self?.syncEmergencyToCloud(emergency, via: firebaseService)
             }
+        } else {
+            offlineQueue?.enqueueEmergency(emergency)
         }
 
         return emergency
+    }
+
+    func markEmergencySynced(_ synced: Emergency) {
+        if let index = emergencies.firstIndex(where: { $0.eventId == synced.eventId }) {
+            emergencies[index] = synced
+            store.saveHistory(emergencies)
+        }
     }
 
     func cancelEmergency(eventId: String) {
@@ -104,6 +117,7 @@ final class EmergencyService: ObservableObject {
         emergencies[index].status = .cancelled
         emergencies[index].notes = "Annulée par l'utilisateur."
         store.saveHistory(emergencies)
+        offlineQueue?.removeEmergency(eventId: eventId)
         AppLogger.emergency.info("Alerte annulée : \(eventId, privacy: .public)")
 
         if let firebaseService, firebaseService.isConfigured, firebaseService.isAuthenticated {
@@ -117,6 +131,7 @@ final class EmergencyService: ObservableObject {
         guard let index = emergencies.firstIndex(where: { $0.eventId == eventId }) else { return }
         emergencies[index].status = .resolved
         store.saveHistory(emergencies)
+        offlineQueue?.removeEmergency(eventId: eventId)
 
         if let firebaseService, firebaseService.isConfigured, firebaseService.isAuthenticated {
             Task {
@@ -133,14 +148,13 @@ final class EmergencyService: ObservableObject {
     private func syncEmergencyToCloud(_ emergency: Emergency, via firebaseService: FirebaseService) async {
         do {
             let synced = try await firebaseService.createEmergency(emergency)
-            if let index = emergencies.firstIndex(where: { $0.eventId == emergency.eventId }) {
-                emergencies[index] = synced
-                store.saveHistory(emergencies)
-            }
+            markEmergencySynced(synced)
+            offlineQueue?.removeEmergency(eventId: emergency.eventId)
             lastSyncError = nil
         } catch {
-            lastSyncError = "Synchronisation cloud impossible : \(error.localizedDescription)"
-            AppLogger.emergency.error("Échec sync SOS Firebase : \(error.localizedDescription, privacy: .public)")
+            offlineQueue?.enqueueEmergency(emergency)
+            lastSyncError = "Mise en file hors-ligne : \(error.localizedDescription)"
+            AppLogger.emergency.error("Échec sync SOS Firebase (mis en file) : \(error.localizedDescription, privacy: .public)")
         }
     }
 }

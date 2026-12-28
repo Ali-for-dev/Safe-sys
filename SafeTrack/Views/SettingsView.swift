@@ -5,6 +5,9 @@ struct SettingsView: View {
     @ObservedObject var locationService: LocationService
     @ObservedObject var firebaseService: FirebaseService
     @ObservedObject var notificationService: NotificationService
+    @ObservedObject var backgroundLocationManager: BackgroundLocationManager
+    @ObservedObject var offlineQueue: OfflineSyncQueue
+    let onFlushQueue: () -> Void
 
     @State private var experimentalFallDetectionEnabled = false
     @State private var showAuthSheet = false
@@ -40,14 +43,17 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Localisation & Batterie") {
+                Section("Localisation, Arrière-plan & Batterie") {
                     Picker("Niveau de précision GPS", selection: $locationService.precisionMode) {
                         ForEach(LocationPrecisionMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
 
+                    Toggle("Adaptation batterie automatique", isOn: $backgroundLocationManager.autoPowerAdaptationEnabled)
+
                     LabeledContent("Permission actuelle", value: permissionManager.locationPermission.label)
+                    LabeledContent("Mode arrière-plan", value: backgroundLocationManager.backgroundState.label)
 
                     if permissionManager.locationPermission == .notDetermined {
                         Button("Demander l'autorisation GPS") {
@@ -64,6 +70,16 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Synchronisation hors-ligne") {
+                    LabeledContent("Positions en attente", value: "\(offlineQueue.pendingLocationsCount)")
+                    LabeledContent("Alertes en attente", value: "\(offlineQueue.pendingEmergenciesCount)")
+                    if let lastSync = offlineQueue.lastSyncDate {
+                        LabeledContent("Dernier envoi", value: lastSync.formatted(date: .omitted, time: .standard))
+                    }
+                    Button("Synchroniser maintenant", action: onFlushQueue)
+                        .disabled(offlineQueue.isFlushing || (offlineQueue.pendingLocationsCount == 0 && offlineQueue.pendingEmergenciesCount == 0))
+                }
+
                 Section("Détection automatique (Phase 4)") {
                     Toggle("Détection expérimentale des chutes", isOn: $experimentalFallDetectionEnabled)
                         .disabled(true)
@@ -73,7 +89,7 @@ struct SettingsView: View {
                 }
 
                 Section("Limites et confidentialité (RGPD)") {
-                    Text("• Le partage de localisation est explicite et révocable à tout moment.\n• Une position datant de plus de 5 minutes est explicitement signalée comme ancienne.\n• Les notifications push ne garantissent jamais à 100 % la réception sans accusé explicite d'un proche.")
+                    Text("• Le partage de localisation est explicite et révocable à tout moment.\n• La file locale conserve les positions hors-ligne pendant 24 h maximum.\n• Si vous fermez l'application de force, iOS ne permet plus l'acquisition continue en arrière-plan.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

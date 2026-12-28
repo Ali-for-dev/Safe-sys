@@ -85,7 +85,10 @@ private struct RootTabView: View {
                 permissionManager: coordinator.permissionManager,
                 locationService: coordinator.locationService,
                 firebaseService: coordinator.firebaseService,
-                notificationService: coordinator.notificationService
+                notificationService: coordinator.notificationService,
+                backgroundLocationManager: coordinator.backgroundLocationManager,
+                offlineQueue: coordinator.offlineQueue,
+                onFlushQueue: { coordinator.flushPendingQueue() }
             )
             .tabItem {
                 Label("Réglages", systemImage: "gearshape.fill")
