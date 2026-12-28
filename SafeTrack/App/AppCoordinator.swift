@@ -14,6 +14,7 @@ enum AppTab: Hashable {
 @MainActor
 final class AppCoordinator: ObservableObject {
     @Published var selectedTab: AppTab = .dashboard
+    @Published var showFallConfirmationModal: Bool = false
 
     let permissionManager: PermissionManager
     let locationService: LocationService
@@ -23,6 +24,8 @@ final class AppCoordinator: ObservableObject {
     let offlineQueue: OfflineSyncQueue
     let emergencyService: EmergencyService
     let backgroundLocationManager: BackgroundLocationManager
+    let motionService: MotionService
+    let emergencyDetectionManager: EmergencyDetectionManager
 
     let dashboardViewModel: DashboardViewModel
     let mapViewModel: MapViewModel
@@ -50,6 +53,13 @@ final class AppCoordinator: ObservableObject {
             emergencyService: emergencyService,
             firebaseService: firebaseService
         )
+        let motionService = MotionService()
+        let emergencyDetectionManager = EmergencyDetectionManager(
+            motionService: motionService,
+            emergencyService: emergencyService,
+            locationProvider: locationService,
+            notificationService: notificationService
+        )
 
         self.permissionManager = permissionManager
         self.locationService = locationService
@@ -59,6 +69,8 @@ final class AppCoordinator: ObservableObject {
         self.offlineQueue = offlineQueue
         self.emergencyService = emergencyService
         self.backgroundLocationManager = backgroundLocationManager
+        self.motionService = motionService
+        self.emergencyDetectionManager = emergencyDetectionManager
 
         self.dashboardViewModel = DashboardViewModel(
             permissionManager: permissionManager,
@@ -67,7 +79,8 @@ final class AppCoordinator: ObservableObject {
             emergencyService: emergencyService,
             firebaseService: firebaseService,
             backgroundLocationManager: backgroundLocationManager,
-            offlineQueue: offlineQueue
+            offlineQueue: offlineQueue,
+            detectionManager: emergencyDetectionManager
         )
         self.mapViewModel = MapViewModel(
             locationService: locationService,
@@ -125,6 +138,16 @@ final class AppCoordinator: ObservableObject {
             .compactMap { $0 }
             .sink { [weak self] _ in
                 self?.selectedTab = .caregiver
+            }
+            .store(in: &cancellables)
+
+        emergencyDetectionManager.$state
+            .sink { [weak self] detectionState in
+                if case .awaitingUserConfirmation = detectionState {
+                    self?.showFallConfirmationModal = true
+                } else {
+                    self?.showFallConfirmationModal = false
+                }
             }
             .store(in: &cancellables)
     }

@@ -33,6 +33,9 @@ struct SafeTrackApp: App {
                 .onAppear {
                     appDelegate.notificationService = coordinator.notificationService
                 }
+                .fullScreenCover(isPresented: $coordinator.showFallConfirmationModal) {
+                    FallConfirmationView(detectionManager: coordinator.emergencyDetectionManager)
+                }
         }
     }
 }
@@ -88,6 +91,8 @@ private struct RootTabView: View {
                 notificationService: coordinator.notificationService,
                 backgroundLocationManager: coordinator.backgroundLocationManager,
                 offlineQueue: coordinator.offlineQueue,
+                detectionManager: coordinator.emergencyDetectionManager,
+                motionService: coordinator.motionService,
                 onFlushQueue: { coordinator.flushPendingQueue() }
             )
             .tabItem {

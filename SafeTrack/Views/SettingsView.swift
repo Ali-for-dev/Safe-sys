@@ -7,9 +7,10 @@ struct SettingsView: View {
     @ObservedObject var notificationService: NotificationService
     @ObservedObject var backgroundLocationManager: BackgroundLocationManager
     @ObservedObject var offlineQueue: OfflineSyncQueue
+    @ObservedObject var detectionManager: EmergencyDetectionManager
+    @ObservedObject var motionService: MotionService
     let onFlushQueue: () -> Void
 
-    @State private var experimentalFallDetectionEnabled = false
     @State private var showAuthSheet = false
     @State private var showContactsSheet = false
 
@@ -80,16 +81,31 @@ struct SettingsView: View {
                         .disabled(offlineQueue.isFlushing || (offlineQueue.pendingLocationsCount == 0 && offlineQueue.pendingEmergenciesCount == 0))
                 }
 
-                Section("Détection automatique (Phase 4)") {
-                    Toggle("Détection expérimentale des chutes", isOn: $experimentalFallDetectionEnabled)
-                        .disabled(true)
-                    Text("Disponible en Phase 4 via Core Motion. Cette détection reste expérimentale et ne garantit pas la détection de tous les malaises.")
+                Section("Détection automatique expérimentale (Phase 4)") {
+                    Toggle("Activer la détection de chute", isOn: $detectionManager.config.isEnabled)
+
+                    LabeledContent("Capteurs", value: motionService.sensorDescription)
+                    LabeledContent("État", value: detectionManager.state.label)
+
+                    Picker("Sensibilité à l'impact", selection: $detectionManager.config.impactThresholdG) {
+                        Text("Élevée (2.2 G)").tag(2.2)
+                        Text("Standard (2.6 G)").tag(2.6)
+                        Text("Modérée (3.2 G)").tag(3.2)
+                    }
+
+                    Picker("Délai de confirmation", selection: $detectionManager.config.confirmationTimeoutSeconds) {
+                        Text("10 secondes").tag(10)
+                        Text("20 secondes").tag(20)
+                        Text("30 secondes").tag(30)
+                    }
+
+                    Text("Avertissement : cette détection analyse les impacts suivis d'un changement d'orientation et d'une immobilité. Elle est expérimentale, ne garantit pas la détection d'un malaise et n'utilise jamais l'immobilité seule comme déclencheur.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 Section("Limites et confidentialité (RGPD)") {
-                    Text("• Le partage de localisation est explicite et révocable à tout moment.\n• La file locale conserve les positions hors-ligne pendant 24 h maximum.\n• Si vous fermez l'application de force, iOS ne permet plus l'acquisition continue en arrière-plan.")
+                    Text("• Le partage de localisation est explicite et révocable à tout moment.\n• La file locale conserve les positions hors-ligne pendant 24 h maximum.\n• Si vous fermez l'application de force, iOS ne permet plus l'acquisition continue ni l'analyse Core Motion en arrière-plan.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

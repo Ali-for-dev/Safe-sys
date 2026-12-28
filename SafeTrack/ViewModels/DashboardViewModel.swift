@@ -49,6 +49,7 @@ final class DashboardViewModel: ObservableObject {
     @Published private(set) var isTrackingEnabled: Bool = false
     @Published private(set) var backgroundState: BackgroundProtectionState = .inactive
     @Published private(set) var pendingSyncCount: Int = 0
+    @Published private(set) var fallDetectionState: FallDetectionState = .disabled
 
     let permissionManager: PermissionManager
     let locationService: LocationService
@@ -57,6 +58,7 @@ final class DashboardViewModel: ObservableObject {
     let firebaseService: FirebaseService?
     let backgroundLocationManager: BackgroundLocationManager?
     let offlineQueue: OfflineSyncQueue?
+    let detectionManager: EmergencyDetectionManager?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -67,7 +69,8 @@ final class DashboardViewModel: ObservableObject {
         emergencyService: EmergencyService,
         firebaseService: FirebaseService? = nil,
         backgroundLocationManager: BackgroundLocationManager? = nil,
-        offlineQueue: OfflineSyncQueue? = nil
+        offlineQueue: OfflineSyncQueue? = nil,
+        detectionManager: EmergencyDetectionManager? = nil
     ) {
         self.permissionManager = permissionManager
         self.locationService = locationService
@@ -76,6 +79,7 @@ final class DashboardViewModel: ObservableObject {
         self.firebaseService = firebaseService
         self.backgroundLocationManager = backgroundLocationManager
         self.offlineQueue = offlineQueue
+        self.detectionManager = detectionManager
 
         bindSources()
     }
@@ -186,6 +190,11 @@ final class DashboardViewModel: ObservableObject {
                 .combineLatest(offlineQueue.$pendingEmergenciesCount)
                 .map { $0 + $1 }
                 .assign(to: &$pendingSyncCount)
+        }
+
+        if let detectionManager {
+            detectionManager.$state
+                .assign(to: &$fallDetectionState)
         }
     }
 }

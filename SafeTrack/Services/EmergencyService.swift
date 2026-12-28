@@ -67,14 +67,45 @@ final class EmergencyService: ObservableObject {
 
     @discardableResult
     func triggerManualSOS(location: Location?) -> Emergency {
+        createAndDispatchEmergency(
+            eventType: .manualSOS,
+            certainty: .userConfirmed,
+            location: location,
+            notes: nil
+        )
+    }
+
+    @discardableResult
+    func triggerAutoFallEmergency(
+        location: Location?,
+        certainty: EmergencyCertainty,
+        notes: String
+    ) -> Emergency {
+        createAndDispatchEmergency(
+            eventType: .autoFallDetected,
+            certainty: certainty,
+            location: location,
+            notes: notes
+        )
+    }
+
+    private func createAndDispatchEmergency(
+        eventType: EmergencyEventType,
+        certainty: EmergencyCertainty,
+        location: Location?,
+        notes: String?
+    ) -> Emergency {
         let validLocation = (location?.isValidCoordinate == true) ? location : nil
         let effectiveUserId = firebaseService?.currentUserId ?? fallbackUserId
+        let defaultNote = validLocation == nil
+            ? "Position GPS indisponible au moment du déclenchement."
+            : "Alerte enregistrée localement."
 
         let emergency = Emergency(
             eventId: UUID().uuidString,
             userId: effectiveUserId,
-            eventType: .manualSOS,
-            certainty: .userConfirmed,
+            eventType: eventType,
+            certainty: certainty,
             status: .savedLocallyOffline,
             latitude: validLocation?.latitude,
             longitude: validLocation?.longitude,
@@ -84,15 +115,13 @@ final class EmergencyService: ObservableObject {
             acknowledged: false,
             acknowledgedBy: nil,
             acknowledgedAt: nil,
-            notes: validLocation == nil
-                ? "Position GPS indisponible au moment du déclenchement."
-                : "Alerte enregistrée localement."
+            notes: notes ?? defaultNote
         )
 
         emergencies.insert(emergency, at: 0)
         store.saveHistory(emergencies)
         lastSyncError = nil
-        AppLogger.emergency.notice("SOS manuel créé : \(emergency.eventId, privacy: .public)")
+        AppLogger.emergency.notice("Événement d'urgence créé (\(eventType.rawValue, privacy: .public)) : \(emergency.eventId, privacy: .public)")
 
         if let firebaseService, firebaseService.isConfigured, firebaseService.isAuthenticated {
             Task { [weak self] in

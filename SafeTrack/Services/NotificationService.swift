@@ -55,6 +55,20 @@ final class NotificationService: NSObject, ObservableObject {
         authorizationStatus = settings.authorizationStatus
     }
 
+    func presentLocalFallPrompt(timeoutSeconds: Int) async {
+        let content = UNMutableNotificationContent()
+        content.title = "SafeTrack — Chute potentielle détectée"
+        content.body = "Confirmez que tout va bien sous \(timeoutSeconds) s, sinon une alerte sera créée."
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: "safetrack.fall.confirmation",
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
     private func handleUpdatedToken(_ token: String?) {
         guard let token, !token.isEmpty else { return }
         latestFCMToken = token

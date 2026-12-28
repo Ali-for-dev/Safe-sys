@@ -34,8 +34,8 @@ targets:
       path: SafeTrack/Resources/Info.plist
       properties:
         CFBundleDisplayName: SafeTrack
-        CFBundleShortVersionString: "0.3.0"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.4.0"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

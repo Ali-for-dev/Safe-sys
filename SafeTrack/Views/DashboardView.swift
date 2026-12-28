@@ -118,6 +118,10 @@ struct DashboardView: View {
                         .foregroundStyle(SafeTrackTheme.warningAmber)
                 }
             }
+
+            Text("Chutes (Core Motion) : \(viewModel.fallDetectionState.label)")
+                .font(.caption2)
+                .foregroundStyle(SafeTrackTheme.secondaryText)
         }
         .padding()
         .background(SafeTrackTheme.cardSurface)
