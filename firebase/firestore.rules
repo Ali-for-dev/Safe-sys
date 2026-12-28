@@ -24,7 +24,7 @@ service cloud.firestore {
     }
 
     // Profil utilisateur : lecture par le propriétaire ou ses proches autorisés.
-    // Aucune liste globale autorisée ; les recherches par email passent par Cloud Function.
+    // Aucune liste globale autorisée (anti-énumération).
     match /users/{userId} {
       allow get: if isOwner(userId) ||
         (isSignedIn() && request.auth.uid in resource.data.emergencyContactIds);
@@ -37,11 +37,8 @@ service cloud.firestore {
         && request.resource.data.trackingEnabled is bool
         && request.resource.data.emergencyContactIds is list;
 
-      // Le propriétaire modifie son profil ; la gestion des contacts passe par Cloud Functions.
       allow update: if isOwner(userId)
-        && request.resource.data.userId == userId
-        && request.resource.data.emergencyContactIds == resource.data.emergencyContactIds
-        && request.resource.data.monitoredUserIds == resource.data.monitoredUserIds;
+        && request.resource.data.userId == userId;
 
       allow delete: if isOwner(userId);
 
@@ -51,13 +48,31 @@ service cloud.firestore {
       }
     }
 
-    // Invitations de contacts gérées par Cloud Functions, lisibles uniquement par les deux parties.
+    // Codes d'invitation (plan Spark gratuit, sans Cloud Functions).
+    // Lecture directe par code (get) autorisée si connecté ; listing limité au créateur.
     match /contactInvites/{inviteId} {
-      allow get, list: if isSignedIn() && (
-        resource.data.fromUserId == request.auth.uid ||
-        resource.data.toUserId == request.auth.uid
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && resource.data.fromUserId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.fromUserId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.inviteId == inviteId;
+
+      allow update: if isSignedIn() && (
+        (
+          resource.data.fromUserId == request.auth.uid
+        ) ||
+        (
+          resource.data.status == 'pending' &&
+          resource.data.fromUserId != request.auth.uid &&
+          request.resource.data.fromUserId == resource.data.fromUserId &&
+          request.resource.data.toUserId == request.auth.uid &&
+          request.resource.data.status in ['accepted', 'declined']
+        )
       );
-      allow write: if false;
+
+      allow delete: if isSignedIn() && resource.data.fromUserId == request.auth.uid;
     }
 
     // Positions GPS : écriture par le propriétaire, lecture par le propriétaire ou proche autorisé (si trackingEnabled).
@@ -124,11 +139,6 @@ service cloud.firestore {
         && request.resource.data.userId == request.auth.uid;
 
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
-    }
-
-    // Journaux de sécurité : écriture exclusive via Admin SDK (Cloud Functions).
-    match /securityLogs/{logId} {
-      allow read, write: if false;
     }
   }
 }
