@@ -44,11 +44,12 @@ final class EmergencyService: ObservableObject {
 
     init(
         userId: String = Constants.App.localUserId,
-        store: EmergencyPersisting = UserDefaultsEmergencyStore()
+        store: EmergencyPersisting? = nil
     ) {
         self.userId = userId
-        self.store = store
-        self.emergencies = store.loadHistory().sorted { $0.createdAt > $1.createdAt }
+        let resolvedStore = store ?? UserDefaultsEmergencyStore()
+        self.store = resolvedStore
+        self.emergencies = resolvedStore.loadHistory().sorted { $0.createdAt > $1.createdAt }
     }
 
     @discardableResult

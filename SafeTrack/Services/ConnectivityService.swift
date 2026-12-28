@@ -2,6 +2,15 @@ import Foundation
 import Network
 import UIKit
 
+private final class ObserverBag: @unchecked Sendable {
+    var tokens: [NSObjectProtocol] = []
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+}
+
 /// Surveille la connectivité réseau réelle (NWPathMonitor) et l'état de la batterie iPhone.
 @MainActor
 final class ConnectivityService: ObservableObject {
@@ -12,7 +21,7 @@ final class ConnectivityService: ObservableObject {
 
     private let monitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.safetrack.network.monitor")
-    private var batteryObservers: [NSObjectProtocol] = []
+    private let observerBag = ObserverBag()
 
     init() {
         startNetworkMonitoring()
@@ -21,9 +30,6 @@ final class ConnectivityService: ObservableObject {
 
     deinit {
         monitor.cancel()
-        for observer in batteryObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
     }
 
     func snapshotDevice(userId: String) -> Device {
@@ -89,7 +95,7 @@ final class ConnectivityService: ObservableObject {
                 self?.refreshBatteryState()
             }
         }
-        batteryObservers = [levelObserver, lowPowerObserver]
+        observerBag.tokens = [levelObserver, lowPowerObserver]
     }
 
     private func refreshBatteryState() {
